@@ -1,0 +1,129 @@
+# Local development stack: runs the whole backend on your machine, no AWS account needed.
+#
+#   docker compose up -d --build     # start everything (first run pulls images)
+#   docker compose logs -f seed      # watch the sample data load
+#   docker compose down -v           # stop and delete all local data
+#
+# Then run the React app on the host:  cd frontend/react-app && npm install && npm start
+# See "Run locally" in README.md.
+#
+# AWS service           -> local stand-in
+#   RDS PostgreSQL      -> postgres container
+#   DynamoDB, SNS, SQS  -> moto container (in-memory emulator, no account or token needed)
+#   ECS/Fargate + ALB   -> the four service containers below
+#   API Gateway         -> dev proxy in frontend/react-app/src/setupProxy.js
+#   Cognito             -> bypassed (mock user, see REACT_APP_LOCAL_MODE)
+#   SSM Parameter Store -> not used when ENVIRONMENT=local
+
+name: ecommerce-local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ecommercedb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      # Host port 5433 on purpose: a PostgreSQL install on the host usually owns 5432.
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ecommercedb"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # DynamoDB + SNS + SQS in one container. State is in memory, so the `seed`
+  # service below reloads the sample data every time the stack starts.
+  moto:
+    image: motoserver/moto:latest
+    environment:
+      # Makes the topic ARN match the default in services/order-service/config.py
+      # (arn:aws:sns:us-east-1:000000000000:order-events).
+      MOTO_ACCOUNT_ID: "000000000000"
+    ports:
+      - "5000:5000"
+
+  product-service:
+    build: ./services/product-service
+    environment:
+      ENVIRONMENT: local
+      AWS_REGION: us-east-1
+      DYNAMODB_ENDPOINT: http://moto:5000
+      PRODUCTS_TABLE: ecommerce-products
+    depends_on:
+      - moto
+    ports:
+      - "8001:8001"
+
+  cart-service:
+    build: ./services/cart-service
+    environment:
+      ENVIRONMENT: local
+      AWS_REGION: us-east-1
+      DYNAMODB_ENDPOINT: http://moto:5000
+      CARTS_TABLE: ecommerce-cart
+    depends_on:
+      - moto
+    ports:
+      - "8002:8002"
+
+  user-service:
+    build: ./services/user-service
+    environment:
+      ENVIRONMENT: local
+      AWS_REGION: us-east-1
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ecommercedb
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8003:8003"
+
+  order-service:
+    build: ./services/order-service
+    environment:
+      ENVIRONMENT: local
+      AWS_REGION: us-east-1
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ecommercedb
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      CART_SERVICE_URL: http://cart-service:8002
+      USER_SERVICE_URL: http://user-service:8003
+      PRODUCT_SERVICE_URL: http://product-service:8001
+      SNS_ENDPOINT: http://moto:5000
+      SNS_TOPIC_ARN: arn:aws:sns:us-east-1:000000000000:order-events
+    depends_on:
+      postgres:
+        condition: service_healthy
+      moto:
+        condition: service_started
+    ports:
+      - "8004:8004"
+
+  # One-shot job: creates the DynamoDB tables, loads data/products.json, and creates
+  # the SNS topic + SQS queue. Exits when done; the other services don't wait for it.
+  seed:
+    image: python:3.11-slim
+    environment:
+      MOTO_ENDPOINT: http://moto:5000
+      AWS_REGION: us-east-1
+      PRODUCTS_TABLE: ecommerce-products
+      CARTS_TABLE: ecommerce-cart
+    volumes:
+      - ./data:/data:ro
+    command: sh -c "pip install --quiet --no-cache-dir --disable-pip-version-check boto3 && python /data/seed-local.py"
+    depends_on:
+      - moto
+    restart: "no"
+
+volumes:
+  pgdata:

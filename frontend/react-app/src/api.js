@@ -1,9 +1,16 @@
 import awsConfig from './aws-config';
 
-const API_BASE_URL = awsConfig.API.baseUrl || process.env.REACT_APP_API_URL || 'http://localhost:8080/api';
+// REACT_APP_API_URL takes precedence so a local run (see .env.development) can point at the
+// dev proxy instead of the deployed API Gateway URL in aws-config.js.
+const API_BASE_URL = process.env.REACT_APP_API_URL || awsConfig.API.baseUrl || 'http://localhost:8080/api';
+
+// Local mode runs without Cognito. Sending no identity headers makes every backend
+// service fall back to the same test user, so cart, orders and profile stay consistent.
+const LOCAL_MODE = process.env.REACT_APP_LOCAL_MODE === 'true';
 
 // Get authentication headers
 const getAuthHeaders = async () => {
+  if (LOCAL_MODE) return {};
   try {
     const { fetchAuthSession } = await import('aws-amplify/auth');
     const session = await fetchAuthSession();

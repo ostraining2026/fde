@@ -5,6 +5,7 @@
 - [Project Structure](#project-structure)
 - [Cost Estimates](#cost-estimates)
 - [Getting Started](#getting-started)
+- [Run Locally (no AWS account)](#run-locally-no-aws-account)
 
 ## Architecture Overview
 
@@ -83,3 +84,36 @@ Note: The EC2 and EC2-other cost that you see above is for a different project I
 2. Clean up resources after learning
 
 Happy Learning!
+
+## Run Locally (no AWS account)
+
+You can run the whole application on your own machine for free. Requires Docker (with Compose) and Node.js.
+
+```bash
+# 1. Backend: Postgres, an in-memory DynamoDB/SNS/SQS emulator (moto), and the 4 services
+docker compose up -d --build
+docker compose logs seed          # should end with "Seeding complete."
+
+# 2. Frontend (separate terminal)
+cd frontend/react-app
+npm install
+npm start                         # http://localhost:3000
+```
+
+Stop with `docker compose down`; add `-v` to also delete the local database.
+
+| AWS piece | Locally |
+|---|---|
+| ECS/Fargate + ALB | the four service containers (ports 8001-8004, Swagger at `/docs`) |
+| RDS PostgreSQL | `postgres` container (host port 5433) |
+| DynamoDB, SNS, SQS | `moto` container (port 5000); `data/seed-local.py` creates the tables and loads the products |
+| API Gateway | dev proxy in `frontend/react-app/src/setupProxy.js` (`/api/*`) |
+| S3 + CloudFront (product images) | served from `data/product-images` by the dev server |
+| Cognito | **bypassed**: `.env.development` sets `REACT_APP_LOCAL_MODE=true`, so you are always the mock user `test-user-123` (no sign-up/sign-in) |
+| SSM Parameter Store | not used (`ENVIRONMENT=local`) |
+
+Limitations: no real login, and SNS does not send real email. To see the order event that would go to the shipping vendor, read the SQS queue:
+`aws --endpoint-url http://localhost:5000 --region us-east-1 sqs receive-message --queue-url http://localhost:5000/000000000000/ecommerce-order-shipping`
+(with dummy credentials, e.g. `AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test`).
+
+The AWS deployment path is unchanged: `npm run build` does not read `.env.development`, so deployed builds still use Cognito and API Gateway.
